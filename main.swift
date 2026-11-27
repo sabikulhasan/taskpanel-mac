@@ -1,0 +1,205 @@
+import AppKit
+import SwiftUI
+import CryptoKit
+import Network
+import Security
+import Foundation
+
+struct Failure: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+typealias Object = [String: Any]
+func form(_ values: [String:String]) -> String {
+    values.map { k,v in k + "=" + (v.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") }.joined(separator:"&")
+}
+func base64url(_ data: Data) -> String {
+    data.base64EncodedString().replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")
+}
+let key: Object = [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"org.taskpanel.google",kSecAttrAccount as String:"refresh"]
+func savedToken() -> String? {
+    var q = key; q[kSecReturnData as String] = true
+    var item: CFTypeRef?
+    guard SecItemCopyMatching(q as CFDictionary,&item) == errSecSuccess, let data = item as? Data else { return nil }
+    return String(data:data,encoding:.utf8)
+}
+func saveToken(_ value: String) throws {
+    let update: Object = [kSecValueData as String:Data(value.utf8)]
+    var status = SecItemUpdate(key as CFDictionary,update as CFDictionary)
+    if status == errSecItemNotFound { status = SecItemAdd(key.merging(update){_,new in new} as CFDictionary,nil) }
+    guard status == errSecSuccess else { throw Failure("Keychain could not save the login.") }
+}
+
+// Listen on loopback only. Validate state before accepting a browser callback.
+final class Login {
+    let listener: NWListener
+    let queue = DispatchQueue(label:"org.taskpanel.login")
+    var finished = false
+    init() throws {
+        let p = NWParameters.tcp
+        p.requiredLocalEndpoint = .hostPort(host:"127.0.0.1",port:.any)
+        listener = try NWListener(using:p)
+    }
+    func authorize(id:String, verifier:String) async throws -> (String,String) {
+        let state = UUID().uuidString
+        return try await withCheckedThrowingContinuation { continuation in
+            var redirect = ""
+            func finish(_ result:Result<(String,String),Error>) {
+                guard !self.finished else { return }; self.finished = true
+                self.listener.cancel(); continuation.resume(with:result)
+            }
+            listener.stateUpdateHandler = { status in
+                if case .failed(let e) = status { finish(.failure(e)) }
+                guard case .ready = status, let port = self.listener.port else { return }
+                redirect = "http://127.0.0.1:" + String(port.rawValue) + "/"
+                let args = ["client_id":id,"redirect_uri":redirect,"response_type":"code","scope":"https://www.googleapis.com/auth/tasks","access_type":"offline","prompt":"consent","state":state,"code_challenge_method":"S256","code_challenge":base64url(Data(SHA256.hash(data:Data(verifier.utf8))))]
+                let url = URL(string:"https://accounts.google.com/o/oauth2/v2/auth?" + form(args))!
+                DispatchQueue.main.async { NSWorkspace.shared.open(url) }
+            }
+            listener.newConnectionHandler = { connection in
+                connection.start(queue:self.queue)
+                connection.receive(minimumIncompleteLength:1,maximumLength:16384) { data,_,_,_ in
+                    let line = String(decoding:data ?? Data(),as:UTF8.self).components(separatedBy:"\r\n").first ?? ""
+                    let fields = line.split(separator:" ")
+                    guard fields.count == 3, fields[0] == "GET", let parts = URLComponents(string:String(fields[1])), parts.path == "/", parts.queryItems?.first(where:{$0.name=="state"})?.value == state else { connection.cancel(); return }
+                    let code = parts.queryItems?.first(where:{$0.name=="code"})?.value
+                    let response = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nReturn to TaskPanel."
+                    connection.send(content:Data(response.utf8),completion:.contentProcessed { _ in connection.cancel() })
+                    if let code { finish(.success((code,redirect))) } else { finish(.failure(Failure("Google sign-in was cancelled."))) }
+                }
+            }
+            listener.start(queue:queue)
+            queue.asyncAfter(deadline:.now()+180) { finish(.failure(Failure("Sign-in timed out. Try again."))) }
+        }
+    }
+}
+struct Row: Identifiable {
+    let id:String, title:String, parent:String?, position:String, notes:String
+    let done:Bool
+    init?(_ o:Object) {
+        guard let id=o["id"] as? String else { return nil }
+        self.id=id; title=o["title"] as? String ?? ""; parent=o["parent"] as? String
+        position=o["position"] as? String ?? ""; notes=o["notes"] as? String ?? ""; done=o["status"] as? String=="completed"
+    }
+}
+@MainActor final class Model: ObservableObject {
+    @Published var lists:[Row]=[]
+    @Published var tasks:[Row]=[]
+    @Published var selected=""
+    @Published var message=""
+    @Published var busy=false
+    @Published var connected=false
+    var access="", expires=Date.distantPast
+    func run(_ action:@escaping () async throws -> Void) {
+        guard !busy else { return }; busy=true
+        Task { defer { busy=false }; do { try await action(); message="" } catch { message=error.localizedDescription } }
+    }
+    func exchange(_ values:[String:String]) async throws {
+        var r=URLRequest(url:URL(string:"https://oauth2.googleapis.com/token")!); r.httpMethod="POST"
+        r.setValue("application/x-www-form-urlencoded",forHTTPHeaderField:"Content-Type"); r.httpBody=Data(form(values).utf8)
+        let (d,res)=try await URLSession.shared.data(for:r)
+        guard (res as? HTTPURLResponse)?.statusCode==200, let o=try JSONSerialization.jsonObject(with:d) as? Object, let t=o["access_token"] as? String else {
+            if (try? JSONSerialization.jsonObject(with:d) as? Object)?["error"] as? String == "invalid_grant" { connected=false }
+            throw Failure("Google could not renew access. Check your connection or sign in again.")
+        }
+        if let refresh=o["refresh_token"] as? String { try saveToken(refresh) }
+        access=t; expires=Date().addingTimeInterval((o["expires_in"] as? Double ?? 3600)-60)
+    }
+    func client() throws -> [String:String] {
+        guard let url=Bundle.main.url(forResource:"google-client",withExtension:"json"), let raw=try JSONSerialization.jsonObject(with:Data(contentsOf:url)) as? Object, let o=raw["installed"] as? Object, let id=o["client_id"] as? String else { throw Failure("This build needs a maintainer-configured Google Desktop client.") }
+        return ["client_id":id,"client_secret":o["client_secret"] as? String ?? ""]
+    }
+    func login() async throws {
+        var args=try client(); let verifier=UUID().uuidString+UUID().uuidString
+        let (code,redirect)=try await Login().authorize(id:args["client_id"]!,verifier:verifier)
+        args.merge(["grant_type":"authorization_code","code":code,"redirect_uri":redirect,"code_verifier":verifier]){_,v in v}
+        try await exchange(args); connected=true; try await refresh()
+    }
+    func request(_ path:String,_ method:String="GET",_ body:Object?=nil) async throws -> Object {
+        if Date()>=expires {
+            guard let refresh=savedToken() else { connected=false; throw Failure("Sign in to Google.") }
+            var args=try client();args["refresh_token"]=refresh;args["grant_type"]="refresh_token";try await exchange(args)
+        }
+        var r=URLRequest(url:URL(string:"https://tasks.googleapis.com/tasks/v1/"+path)!);r.httpMethod=method
+        r.setValue("Bearer "+access,forHTTPHeaderField:"Authorization")
+        if let body { r.httpBody=try JSONSerialization.data(withJSONObject:body);r.setValue("application/json",forHTTPHeaderField:"Content-Type") }
+        let (d,res)=try await URLSession.shared.data(for:r);let status=(res as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else { if status==401 { expires = .distantPast }; throw Failure("Google Tasks returned HTTP "+String(status)+". Refresh to check the latest state.") }
+        return d.isEmpty ? [:] : (try JSONSerialization.jsonObject(with:d) as? Object ?? [:])
+    }
+    func pages(_ path:String) async throws -> [Row] {
+        var rows=[Row](),token=""
+        repeat { let o=try await request(path+(token.isEmpty ? "" : "&"+form(["pageToken":token])))
+            rows += (o["items"] as? [Object] ?? []).compactMap(Row.init)
+            token=o["nextPageToken"] as? String ?? ""
+        } while !token.isEmpty
+        return rows
+    }
+    func refresh() async throws {
+        lists=try await pages("users/@me/lists?maxResults=100")
+        let preferred=selected.isEmpty ? UserDefaults.standard.string(forKey:"list") : selected
+        try await choose(lists.first(where:{$0.id==preferred})?.id ?? lists.first?.id ?? "")
+    }
+    func choose(_ id:String) async throws {
+        let rows = id.isEmpty ? [] : try await pages("lists/"+id+"/tasks?maxResults=100&showHidden=true&showCompleted=true")
+        tasks=rows; selected=id; UserDefaults.standard.set(id,forKey:"list")
+    }
+    func add(_ title:String,parent:String?) async throws {
+        _=try await request("lists/"+selected+"/tasks"+(parent.map{"?"+form(["parent":$0])} ?? ""),"POST",["title":title]); try await choose(selected)
+    }
+    func toggle(_ row:Row) async throws {
+        _=try await request("lists/"+selected+"/tasks/"+row.id,"PATCH",["status":row.done ? "needsAction":"completed"]);try await choose(selected)
+    }
+    var ordered:[(Row,Int)] {
+        var result=[(Row,Int)](), seen=Set<String>()
+        let sorted=tasks.sorted{$0.position<$1.position}
+        func visit(_ r:Row,_ level:Int) { guard seen.insert(r.id).inserted else{return};result.append((r,level));for child in sorted where child.parent==r.id { visit(child,level+1) } }
+        for r in sorted where r.parent==nil {visit(r,0)};for r in sorted where !seen.contains(r.id){visit(r,0)};return result
+    }
+}
+struct PanelView:View {
+    @ObservedObject var m:Model
+    @State var draft=""
+    @State var parent:String?
+    @AppStorage("opacity") var opacity=0.94
+    let window:NSPanel
+    var body:some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack { Text("TaskPanel").font(.headline);Spacer();Slider(value:$opacity,in:0.35...1).frame(width:85).help("Panel opacity").onChange(of:opacity){window.alphaValue=$0} }
+            if m.connected {
+                Picker("List",selection:Binding(get:{m.selected},set:{id in parent=nil; m.run{try await m.choose(id)}})){ForEach(m.lists){Text($0.title).tag($0.id)}}.disabled(m.busy)
+                ScrollView { VStack(alignment:.leading) { ForEach(m.ordered,id:\.0.id){row,level in
+                    HStack { Button {m.run{try await m.toggle(row)}} label:{Image(systemName:row.done ? "checkmark.circle.fill":"circle")}.buttonStyle(.plain)
+                        Text(row.title).strikethrough(row.done).help(row.notes);Spacer()
+                        if level==0 { Button {parent=row.id} label:{Image(systemName:"plus")}.help("Add subtask") }
+                    }.padding(.leading,CGFloat(level)*15)
+                } } }.disabled(m.busy)
+                if let parent { HStack {Text("Subtask of "+(m.tasks.first{$0.id==parent}?.title ?? "")).lineLimit(1);Spacer();Button("Cancel"){self.parent=nil}} }
+                HStack {TextField("New task",text:$draft);Button("Add"){let title=draft.trimmingCharacters(in:.whitespacesAndNewlines), p=parent;guard !title.isEmpty else{return};m.run{try await m.add(title,parent:p);draft="";parent=nil}} }.disabled(m.busy || m.selected.isEmpty)
+                Button("Refresh"){m.run{try await m.refresh()}}.disabled(m.busy)
+            } else {Button("Sign in with Google"){m.run{try await m.login()}}.disabled(m.busy)}
+            if !m.message.isEmpty {Text(m.message).font(.caption)}
+        }.padding().frame(minWidth:290,minHeight:180)
+    }
+}
+@MainActor final class Delegate:NSObject,NSApplicationDelegate {
+    let model=Model(), panel=NSPanel(contentRect:NSRect(x:0,y:0,width:350,height:390),styleMask:[.titled,.closable,.resizable,.nonactivatingPanel],backing:.buffered,defer:false)
+    var item:NSStatusItem!
+    func applicationDidFinishLaunching(_ notification:Notification){
+        item=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength);item.button?.title="☑"
+        let menu=NSMenu();item.menu=menu
+        for (name,selector) in [("Show / hide tasks",#selector(showHide)),("Toggle click-through",#selector(clickThrough)),("Disconnect Google",#selector(disconnect)),("Quit",#selector(quit))] {let entry=menu.addItem(withTitle:name,action:selector,keyEquivalent:"");entry.target=self}
+        panel.title="TaskPanel";panel.isReleasedWhenClosed=false;panel.level = .floating;panel.hidesOnDeactivate=false;panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
+        panel.contentView=NSHostingView(rootView:PanelView(m:model,window:panel));panel.center();panel.setFrameAutosaveName("TaskPanel");panel.alphaValue=UserDefaults.standard.object(forKey:"opacity") as? Double ?? 0.94;panel.orderFrontRegardless()
+        if savedToken() != nil {model.connected=true;model.run{try await self.model.refresh()}}
+        Timer.scheduledTimer(withTimeInterval:60,repeats:true){_ in Task{@MainActor in if self.model.connected {self.model.run{try await self.model.refresh()}}}}
+    }
+    @objc func showHide(){if panel.isVisible {panel.orderOut(nil)}else{panel.orderFrontRegardless()}}
+    @objc func clickThrough(){panel.ignoresMouseEvents.toggle()}
+    @objc func disconnect(){guard !model.busy else{return};SecItemDelete(key as CFDictionary);model.access="";model.expires = .distantPast;model.tasks=[];model.lists=[];model.selected="";model.connected=false}
+    @objc func quit(){NSApp.terminate(nil)}
+}
+let app=NSApplication.shared
+let delegate=MainActor.assumeIsolated { Delegate() }
+app.setActivationPolicy(.accessory);app.delegate=delegate;app.run()
