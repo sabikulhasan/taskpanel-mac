@@ -3,6 +3,12 @@ A native Swift menu-bar app for Google Tasks. Choose any Google task list in the
 
 Drag the panel by its title bar. Use the slider for opacity. The ☑ menu provides show/hide, click-through, disconnect and quit. It stays available when the panel ignores clicks. Google is the source of truth. Refresh manually or wait for the one-minute poll. Changes require an internet connection.
 
+## Download the preview
+
+Download the ZIP from [Releases](https://github.com/sabikulhasan/taskpanel-mac/releases). This preview targets Apple Silicon with macOS 14 or later and is ad hoc signed. Apple notarization is pending, so Gatekeeper may interrupt the first launch.
+
+For this preview, enable Google Tasks API in your own Google Cloud project and download an OAuth client JSON for **Desktop app**. Open TaskPanel, click **Sign in with Google**, choose that JSON, then approve access in your browser. TaskPanel saves the selected client locally and stores the refresh token in Keychain.
+
 ## Build on Mac
 Install Xcode command line tools. Run ./build.sh and open dist/TaskPanel.app. For sign-in, set GOOGLE_DESKTOP_CLIENT_FILE to the path of a Google OAuth Desktop client JSON when building. Enable Google Tasks API in its project. A maintainer supplies this configuration once for a release. Users of a configured release only sign in. Each user’s refresh token stays in macOS Keychain. Desktop OAuth clients are public clients; never bundle user tokens or service-account credentials.
 

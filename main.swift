@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import CryptoKit
 import Network
 import Security
@@ -106,9 +107,42 @@ struct Row: Identifiable {
         if let refresh=o["refresh_token"] as? String { try saveToken(refresh) }
         access=t; expires=Date().addingTimeInterval((o["expires_in"] as? Double ?? 3600)-60)
     }
-    func client() throws -> [String:String] {
-        guard let url=Bundle.main.url(forResource:"google-client",withExtension:"json"), let raw=try JSONSerialization.jsonObject(with:Data(contentsOf:url)) as? Object, let o=raw["installed"] as? Object, let id=o["client_id"] as? String else { throw Failure("This build needs a maintainer-configured Google Desktop client.") }
-        return ["client_id":id,"client_secret":o["client_secret"] as? String ?? ""]
+    private var localClient: URL {
+        URL.applicationSupportDirectory
+            .appendingPathComponent("TaskPanel", isDirectory: true)
+            .appendingPathComponent("google-client.json")
+    }
+
+    var hasClient: Bool {
+        Bundle.main.url(forResource: "google-client", withExtension: "json") != nil
+            || FileManager.default.fileExists(atPath: localClient.path)
+    }
+
+    private func parseClient(_ data: Data) throws -> [String: String] {
+        guard let raw = try JSONSerialization.jsonObject(with: data) as? Object,
+              let client = raw["installed"] as? Object,
+              let id = client["client_id"] as? String,
+              id.hasSuffix(".apps.googleusercontent.com"),
+              let secret = client["client_secret"] as? String, !secret.isEmpty else {
+            throw Failure("Choose a Google OAuth client JSON created for Desktop app.")
+        }
+        return ["client_id": id, "client_secret": secret]
+    }
+
+    func importClient(_ file: URL) throws {
+        let accessed = file.startAccessingSecurityScopedResource()
+        defer { if accessed { file.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: file)
+        _ = try parseClient(data)
+        try FileManager.default.createDirectory(at: localClient.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: localClient, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: localClient.path)
+    }
+
+    func client() throws -> [String: String] {
+        let url = Bundle.main.url(forResource: "google-client", withExtension: "json") ?? localClient
+        guard hasClient else { throw Failure("Import your Google Desktop client to sign in.") }
+        return try parseClient(Data(contentsOf: url))
     }
     func login() async throws {
         var args=try client(); let verifier=UUID().uuidString+UUID().uuidString
@@ -161,6 +195,7 @@ struct Row: Identifiable {
 struct PanelView:View {
     @ObservedObject var m:Model
     @State var draft=""
+    @State private var choosingClient = false
     @State var parent:String?
     @AppStorage("opacity") var opacity=0.94
     let window:NSPanel
@@ -178,9 +213,21 @@ struct PanelView:View {
                 if let parent { HStack {Text("Subtask of "+(m.tasks.first{$0.id==parent}?.title ?? "")).lineLimit(1);Spacer();Button("Cancel"){self.parent=nil}} }
                 HStack {TextField("New task",text:$draft);Button("Add"){let title=draft.trimmingCharacters(in:.whitespacesAndNewlines), p=parent;guard !title.isEmpty else{return};m.run{try await m.add(title,parent:p);draft="";parent=nil}} }.disabled(m.busy || m.selected.isEmpty)
                 Button("Refresh"){m.run{try await m.refresh()}}.disabled(m.busy)
-            } else {Button("Sign in with Google"){m.run{try await m.login()}}.disabled(m.busy)}
+            } else {
+                Button("Sign in with Google") {
+                    if m.hasClient { m.run { try await m.login() } }
+                    else { choosingClient = true }
+                }.disabled(m.busy)
+                if !m.hasClient { Text("Choose your Google Desktop client JSON to connect this preview.").font(.caption) }
+            }
             if !m.message.isEmpty {Text(m.message).font(.caption)}
         }.padding().frame(minWidth:290,minHeight:180)
+        .fileImporter(isPresented: $choosingClient, allowedContentTypes: [.json]) { result in
+            m.run {
+                try m.importClient(result.get())
+                try await m.login()
+            }
+        }
     }
 }
 @MainActor final class Delegate:NSObject,NSApplicationDelegate {
