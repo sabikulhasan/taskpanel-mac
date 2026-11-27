@@ -91,6 +91,7 @@ struct Row: Identifiable {
     @Published var message=""
     @Published var busy=false
     @Published var connected=false
+    @Published var showControls = false
     var access="", expires=Date.distantPast
     func run(_ action:@escaping () async throws -> Void) {
         guard !busy else { return }; busy=true
@@ -228,22 +229,13 @@ struct PanelView:View {
     @ObservedObject var m:Model
     @State var draft=""
     @State private var choosingClient = false
-    @State private var showControls = false
     @State var parent:String?
     @AppStorage("opacity") var opacity=0.94
     let window:NSPanel
     var body:some View {
         VStack(alignment: .leading, spacing: 9) {
-            if showControls {
+            if m.showControls {
                 HStack(spacing: 8) {
-                    Button { hidePanel() } label: { Image(systemName: "minus.circle") }
-                        .help("Minimize to menu bar")
-                        .accessibilityLabel("Minimize to menu bar")
-                    Button { showControls = false; window.performClose(nil) } label: {
-                        Image(systemName: "xmark.circle")
-                    }
-                    .help("Close panel")
-                    .accessibilityLabel("Close panel")
                     Text("TaskPanel").font(.subheadline.weight(.semibold))
                     Spacer(minLength: 0)
                     Image(systemName: "circle.lefthalf.filled").accessibilityHidden(true)
@@ -252,7 +244,8 @@ struct PanelView:View {
                         .accessibilityLabel("Panel opacity")
                         .help("Panel opacity")
                         .onChange(of: opacity) { window.alphaValue = $0 }
-                    controlsButton
+                    Button("Hide", action: hidePanel)
+                        .help("Hide TaskPanel until reopened from the menu bar")
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 14))
@@ -301,10 +294,10 @@ struct PanelView:View {
         .background {
             NotebookPaper()
                 .contentShape(Rectangle())
-                .onTapGesture { showControls = true }
+                .onTapGesture { m.showControls = true }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification, object: window)) { _ in
-            if !choosingClient { showControls = false }
+            if !choosingClient { m.showControls = false }
         }
         .fileImporter(isPresented: $choosingClient, allowedContentTypes: [.json]) { result in
             m.run {
@@ -315,26 +308,27 @@ struct PanelView:View {
     }
 
     private var controlsButton: some View {
-        Button { showControls.toggle() } label: {
-            Image(systemName: showControls ? "chevron.up" : "ellipsis")
+        Button { m.showControls.toggle() } label: {
+            Image(systemName: m.showControls ? "chevron.up" : "ellipsis")
                 .font(.system(size: 14, weight: .semibold))
                 .frame(minWidth: 26, minHeight: 22)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(brandAccent)
-        .accessibilityLabel(showControls ? "Hide panel controls" : "Show panel controls")
-        .help(showControls ? "Hide panel controls" : "Show panel controls")
+        .accessibilityLabel(m.showControls ? "Hide panel controls" : "Show panel controls")
+        .help(m.showControls ? "Hide panel controls" : "Show panel controls")
     }
 
     private func hidePanel() {
-        showControls = false
+        m.showControls = false
         window.orderOut(nil)
     }
 }
 @MainActor final class Delegate:NSObject,NSApplicationDelegate {
     let model=Model(), panel=NSPanel(contentRect:NSRect(x:0,y:0,width:350,height:390),styleMask:[.titled,.closable,.resizable,.nonactivatingPanel,.fullSizeContentView],backing:.buffered,defer:false)
     var item:NSStatusItem!
+    private var outsideClickMonitor: Any?
     func applicationDidFinishLaunching(_ notification:Notification){
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let mark = NSImage(named: "MenuBar") {
@@ -357,10 +351,25 @@ struct PanelView:View {
             panel.standardWindowButton(control)?.isHidden = true
         }
         panel.contentView=NSHostingView(rootView:PanelView(m:model,window:panel));panel.center();panel.setFrameAutosaveName("TaskPanel");panel.alphaValue=UserDefaults.standard.object(forKey:"opacity") as? Double ?? 0.94;panel.orderFrontRegardless()
+        // A nonactivating panel may never become key. Observe clicks delivered
+        // to other apps as well as the panel's own loss of key status.
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] _ in
+            Task { @MainActor in self?.model.showControls = false }
+        }
         if savedToken() != nil {model.connected=true;model.run{try await self.model.refresh()}}
         Timer.scheduledTimer(withTimeInterval:60,repeats:true){_ in Task{@MainActor in if self.model.connected {self.model.run{try await self.model.refresh()}}}}
     }
-    @objc func showHide(){if panel.isVisible {panel.orderOut(nil)}else{panel.orderFrontRegardless()}}
+    func applicationWillTerminate(_ notification: Notification) {
+        if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
+    }
+
+    @objc func showHide() {
+        model.showControls = false
+        if panel.isVisible { panel.orderOut(nil) }
+        else { panel.orderFrontRegardless() }
+    }
     @objc func clickThrough(){panel.ignoresMouseEvents.toggle()}
     @objc func disconnect(){guard !model.busy else{return};SecItemDelete(key as CFDictionary);model.access="";model.expires = .distantPast;model.tasks=[];model.lists=[];model.selected="";model.connected=false}
     @objc func quit(){NSApp.terminate(nil)}
