@@ -6,7 +6,7 @@
 
 A native Swift menu-bar app for Google Tasks. Choose any Google task list in the panel. Tasks appear with their children indented. Use + beside a top-level task to add a child. The circle completes or reopens an item. Read task notes by hovering over the title.
 
-Drag the panel by its background. Click the paper or its ellipsis to reveal the TaskPanel title, opacity slider, and Hide button. Click outside the panel to tuck away the top bar. Hide puts the notebook away until you reopen it from the menu bar. The TaskPanel menu-bar icon provides show/hide, click-through, disconnect and quit. It stays available when the panel ignores clicks. Google is the source of truth. Refresh manually or wait for the one-minute poll. Changes require an internet connection.
+Drag the panel by its background. The paper title bar always shows TaskPanel. Click the paper or its ellipsis to reveal Hide, the Day/Night appearance switch, and the labeled opacity slider. Click outside to tuck away these controls. Hide puts the notebook away until you reopen it from the menu bar. The TaskPanel menu-bar icon provides show/hide, click-through, disconnect and quit. It stays available when the panel ignores clicks. Google is the source of truth. Refresh manually or wait for the one-minute poll. Changes require an internet connection.
 
 ## Download the preview
 

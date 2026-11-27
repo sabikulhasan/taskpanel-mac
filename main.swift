@@ -193,15 +193,17 @@ struct Row: Identifiable {
         for r in sorted where r.parent==nil {visit(r,0)};for r in sorted where !seen.contains(r.id){visit(r,0)};return result
     }
 }
-private let ink = Color(red: 0.14, green: 0.21, blue: 0.18)
-private let brandAccent = Color(red: 0.10, green: 0.36, blue: 0.28)
-
 private struct NotebookPaper: View {
+    let night: Bool
+    let ink: Color
     var body: some View {
         Canvas { context, size in
             let page = Path(CGRect(origin: .zero, size: size))
             context.fill(page, with: .linearGradient(
-                Gradient(colors: [
+                Gradient(colors: night ? [
+                    Color(red: 0.16, green: 0.18, blue: 0.16),
+                    Color(red: 0.10, green: 0.13, blue: 0.12)
+                ] : [
                     Color(red: 1, green: 0.98, blue: 0.92),
                     Color(red: 0.96, green: 0.92, blue: 0.83)
                 ]),
@@ -217,7 +219,7 @@ private struct NotebookPaper: View {
             context.fill(fibers, with: .color(ink.opacity(0.10)))
 
             var margin = Path()
-            margin.move(to: CGPoint(x: 20, y: 0))
+            margin.move(to: CGPoint(x: 20, y: 37))
             margin.addLine(to: CGPoint(x: 20, y: size.height))
             context.stroke(margin, with: .color(Color(red: 0.70, green: 0.35, blue: 0.29).opacity(0.32)), lineWidth: 1)
         }
@@ -231,32 +233,36 @@ struct PanelView:View {
     @State private var choosingClient = false
     @State var parent:String?
     @AppStorage("opacity") var opacity=0.94
+    @AppStorage("nightPaper") private var night = false
+    private var ink: Color {
+        night ? Color(red: 0.94, green: 0.91, blue: 0.82) : Color(red: 0.14, green: 0.21, blue: 0.18)
+    }
+    private var brandAccent: Color {
+        night ? Color(red: 0.64, green: 0.88, blue: 0.76) : Color(red: 0.10, green: 0.36, blue: 0.28)
+    }
     let window:NSPanel
     var body:some View {
         VStack(alignment: .leading, spacing: 9) {
+            titleBar
             if m.showControls {
                 HStack(spacing: 8) {
-                    Text("TaskPanel").font(.subheadline.weight(.semibold))
+                    Picker("Appearance", selection: $night) {
+                        Label("Day", systemImage: "sun.max").tag(false)
+                        Label("Night", systemImage: "moon.stars").tag(true)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .accessibilityLabel("Paper appearance")
+                    .fixedSize()
+
                     Spacer(minLength: 0)
-                    Image(systemName: "circle.lefthalf.filled").accessibilityHidden(true)
+                    Text("Opacity").font(.caption).foregroundStyle(ink.opacity(0.76))
                     Slider(value: $opacity, in: 0.35...1)
-                        .frame(width: 66)
+                        .frame(width: 62)
                         .accessibilityLabel("Panel opacity")
-                        .help("Panel opacity")
                         .onChange(of: opacity) { window.alphaValue = $0 }
-                    Button("Hide", action: hidePanel)
-                        .help("Hide TaskPanel until reopened from the menu bar")
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 14))
-                .foregroundStyle(brandAccent)
-                .padding(.bottom, 7)
-                .overlay(alignment: .bottom) { Rectangle().fill(ink.opacity(0.16)).frame(height: 1) }
-            } else {
-                HStack {
-                    Spacer()
-                    controlsButton
-                }
+                .padding(.bottom, 6)
             }
             if m.connected {
                 Picker("List",selection:Binding(get:{m.selected},set:{id in parent=nil; m.run{try await m.choose(id)}})){ForEach(m.lists){Text($0.title).tag($0.id)}}.disabled(m.busy)
@@ -283,18 +289,24 @@ struct PanelView:View {
             if !m.message.isEmpty {Text(m.message).font(.caption)}
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.top, 12)
+        .padding(.top, 4)
         .padding(.bottom, 16)
         .padding(.leading, 31)
         .padding(.trailing, 16)
         .frame(minWidth: 300, minHeight: 205)
         .foregroundStyle(ink)
-        .environment(\.colorScheme, .light)
+        .environment(\.colorScheme, night ? .dark : .light)
         .tint(brandAccent)
         .background {
-            NotebookPaper()
+            NotebookPaper(night: night, ink: ink)
                 .contentShape(Rectangle())
                 .onTapGesture { m.showControls = true }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 15))
+        .overlay {
+            RoundedRectangle(cornerRadius: 15)
+                .strokeBorder(ink.opacity(0.19), lineWidth: 1)
+                .allowsHitTesting(false)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification, object: window)) { _ in
             if !choosingClient { m.showControls = false }
@@ -305,6 +317,38 @@ struct PanelView:View {
                 try await m.login()
             }
         }
+    }
+
+    private var titleBar: some View {
+        HStack(spacing: 7) {
+            if let mark = NSImage(named: "TaskPanel") {
+                Image(nsImage: mark).resizable().frame(width: 19, height: 19)
+                    .accessibilityHidden(true)
+            }
+            Text("TaskPanel").font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            if m.showControls {
+                Button(action: hidePanel) {
+                    Label("Hide", systemImage: "eye.slash")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(brandAccent.opacity(0.13), in: Capsule())
+                        .overlay { Capsule().strokeBorder(brandAccent.opacity(0.23)) }
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(brandAccent)
+                .help("Hide TaskPanel until reopened from the menu bar")
+            }
+            controlsButton
+        }
+        .frame(height: 32)
+        .padding(.leading, 10)
+        .padding(.trailing, 8)
+        .padding(.leading, -23)
+        .padding(.trailing, -8)
+        .overlay(alignment: .bottom) { Rectangle().fill(ink.opacity(0.13)).frame(height: 1) }
     }
 
     private var controlsButton: some View {
@@ -325,8 +369,13 @@ struct PanelView:View {
         window.orderOut(nil)
     }
 }
+// The panel can accept a text field without drawing the system title bar.
+final class NotebookPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
 @MainActor final class Delegate:NSObject,NSApplicationDelegate {
-    let model=Model(), panel=NSPanel(contentRect:NSRect(x:0,y:0,width:350,height:390),styleMask:[.titled,.closable,.resizable,.nonactivatingPanel,.fullSizeContentView],backing:.buffered,defer:false)
+    let model=Model(), panel=NotebookPanel(contentRect:NSRect(x:0,y:0,width:350,height:390),styleMask:[.borderless,.resizable,.nonactivatingPanel],backing:.buffered,defer:false)
     var item:NSStatusItem!
     private var outsideClickMonitor: Any?
     func applicationDidFinishLaunching(_ notification:Notification){
@@ -343,13 +392,11 @@ struct PanelView:View {
         let menu=NSMenu();item.menu=menu
         for (name,selector) in [("Show / hide tasks",#selector(showHide)),("Toggle click-through",#selector(clickThrough)),("Disconnect Google",#selector(disconnect)),("Quit",#selector(quit))] {let entry=menu.addItem(withTitle:name,action:selector,keyEquivalent:"");entry.target=self}
         panel.title="TaskPanel";panel.isReleasedWhenClosed=false;panel.level = .floating;panel.hidesOnDeactivate=false;panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
-        panel.titlebarSeparatorStyle = .none
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.minSize = NSSize(width: 300, height: 225)
         panel.isMovableByWindowBackground = true
-        for control in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-            panel.standardWindowButton(control)?.isHidden = true
-        }
         panel.contentView=NSHostingView(rootView:PanelView(m:model,window:panel));panel.center();panel.setFrameAutosaveName("TaskPanel");panel.alphaValue=UserDefaults.standard.object(forKey:"opacity") as? Double ?? 0.94;panel.orderFrontRegardless()
         // A nonactivating panel may never become key. Observe clicks delivered
         // to other apps as well as the panel's own loss of key status.
