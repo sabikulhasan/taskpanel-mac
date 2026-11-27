@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
-import CoreTransferable
 import CryptoKit
 import Network
 import Security
@@ -85,12 +84,81 @@ struct Row: Identifiable {
         position=o["position"] as? String ?? ""; notes=o["notes"] as? String ?? ""; done=o["status"] as? String=="completed"
     }
 }
-private struct TaskDrag: Codable, Transferable {
+private struct TaskDrag {
     let listID: String
     let taskID: String
+}
 
-    static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "org.taskpanel.mac.task-row"))
+// Grab events stay in the panel, including when the floating window is inactive.
+private struct ReorderGrip: NSViewRepresentable {
+    let title: String
+    let color: NSColor
+    let enabled: Bool
+    let move: (CGPoint, Bool) -> Void
+
+    func makeNSView(context: Context) -> GripView { GripView() }
+
+    func updateNSView(_ view: GripView, context: Context) {
+        view.toolTip = enabled ? "Drag to reorder " + title : nil
+        view.setAccessibilityLabel("Reorder " + title)
+        if view.enabled != enabled { view.window?.invalidateCursorRects(for: view) }
+        view.enabled = enabled
+        view.color = color
+        view.move = move
+        view.needsDisplay = true
+    }
+
+    final class GripView: NSView {
+        var enabled = true
+        var color = NSColor.secondaryLabelColor
+        var move: ((CGPoint, Bool) -> Void)?
+        private var down: CGPoint?
+        private var dragging = false
+
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func resetCursorRects() {
+            if enabled { addCursorRect(bounds, cursor: .openHand) }
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            color.setFill()
+            for row in -1...1 {
+                for column in [-1, 1] {
+                    let x = bounds.midX + CGFloat(column) * 2.25
+                    let y = bounds.midY + CGFloat(row) * 4.5
+                    NSBezierPath(ovalIn: CGRect(x: x - 1.25, y: y - 1.25, width: 2.5, height: 2.5)).fill()
+                }
+            }
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            if enabled { down = event.locationInWindow }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let down, let point = panelPoint(for: event) else { return }
+            let location = event.locationInWindow
+            guard dragging || hypot(location.x - down.x, location.y - down.y) >= 4 else { return }
+            dragging = true
+            NSCursor.closedHand.set()
+            move?(point, false)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            defer { down = nil; dragging = false }
+            guard dragging else { return }
+            NSCursor.openHand.set()
+            move?(panelPoint(for: event) ?? CGPoint(x: -1, y: -1), true)
+        }
+
+        private func panelPoint(for event: NSEvent) -> CGPoint? {
+            guard let root = window?.contentView else { return nil }
+            let point = root.convert(event.locationInWindow, from: nil)
+            let y = root.isFlipped ? point.y : root.bounds.height - point.y
+            return CGPoint(x: point.x, y: y)
+        }
     }
 }
 
@@ -279,6 +347,8 @@ struct PanelView:View {
     @State var draft=""
     @State private var choosingClient = false
     @State private var dropTarget: String?
+    @State private var rowFrames: [String: CGRect] = [:]
+    @State private var taskViewport = CGRect.zero
     @State var parent:String?
     @AppStorage("opacity") var opacity=0.94
     @AppStorage("nightPaper") private var night = false
@@ -316,7 +386,11 @@ struct PanelView:View {
                 Picker("List",selection:Binding(get:{m.selected},set:{id in parent=nil; m.run{try await m.choose(id)}})){ForEach(m.lists){Text($0.title).tag($0.id)}}.disabled(m.busy)
                 ScrollView { VStack(alignment:.leading) { ForEach(m.ordered,id:\.0.id){row,level in
                     taskRow(row, level: level)
-                } } }.disabled(m.busy)
+                } } }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                    taskViewport = $0
+                }
+                .disabled(m.busy)
                 if let parent { HStack {Text("Subtask of "+(m.tasks.first{$0.id==parent}?.title ?? "")).lineLimit(1);Spacer();Button("Cancel"){self.parent=nil}} }
                 HStack {TextField("New task",text:$draft);Button("Add"){let title=draft.trimmingCharacters(in:.whitespacesAndNewlines), p=parent;guard !title.isEmpty else{return};m.run{try await m.add(title,parent:p);draft="";parent=nil}} }.disabled(m.busy || m.selected.isEmpty)
                 Button("Refresh"){m.run{try await m.refresh()}}.disabled(m.busy)
@@ -363,14 +437,10 @@ struct PanelView:View {
 
     private func taskRow(_ row: Row, level: Int) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(ink.opacity(0.55))
-                .frame(width: 19, height: 24)
-                .contentShape(Rectangle())
-                .draggable(TaskDrag(listID: m.selected, taskID: row.id))
-                .help("Drag to reorder within this group")
-                .accessibilityLabel("Reorder " + row.title)
+            ReorderGrip(title: row.title, color: NSColor(ink.opacity(0.66)), enabled: !m.busy) { point, finished in
+                updateReorder(for: row, point: point, finished: finished)
+            }
+            .frame(width: 21, height: 26)
 
             Button { m.run { try await m.toggle(row) } } label: {
                 Image(systemName: row.done ? "checkmark.circle.fill" : "circle")
@@ -394,17 +464,23 @@ struct PanelView:View {
                 .fill(dropTarget == row.id ? brandAccent.opacity(0.14) : .clear)
         }
         .contentShape(Rectangle())
-        .dropDestination(for: TaskDrag.self) { items, _ in
-            guard items.count == 1, let drag = items.first, m.canMove(drag, onto: row) else { return false }
-            m.move(drag, onto: row)
-            return true
-        } isTargeted: { targeted in
-            if targeted { dropTarget = row.id }
-            else if dropTarget == row.id { dropTarget = nil }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+            rowFrames[row.id] = $0
         }
+        .onDisappear { rowFrames.removeValue(forKey: row.id) }
         .overlay(alignment: .bottom) {
             Rectangle().fill(ink.opacity(0.12)).frame(height: 1).allowsHitTesting(false)
         }
+    }
+
+    private func updateReorder(for row: Row, point: CGPoint, finished: Bool) {
+        let drag = TaskDrag(listID: m.selected, taskID: row.id)
+        let target = taskViewport.contains(point) ? m.tasks.first { candidate in
+            m.canMove(drag, onto: candidate)
+                && rowFrames[candidate.id]?.contains(point) == true
+        } : nil
+        dropTarget = finished ? nil : target?.id
+        if finished, let target { m.move(drag, onto: target) }
     }
 
     private var titleBar: some View {
