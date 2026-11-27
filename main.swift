@@ -192,48 +192,95 @@ struct Row: Identifiable {
         for r in sorted where r.parent==nil {visit(r,0)};for r in sorted where !seen.contains(r.id){visit(r,0)};return result
     }
 }
-private let brandAccent = Color(nsColor: NSColor(name: nil) { appearance in
-    appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        ? NSColor(srgbRed: 0.64, green: 0.97, blue: 0.83, alpha: 1)
-        : NSColor(srgbRed: 0.09, green: 0.38, blue: 0.30, alpha: 1)
-})
+private let ink = Color(red: 0.14, green: 0.21, blue: 0.18)
+private let brandAccent = Color(red: 0.10, green: 0.36, blue: 0.28)
+
+private struct NotebookPaper: View {
+    var body: some View {
+        Canvas { context, size in
+            let page = Path(CGRect(origin: .zero, size: size))
+            context.fill(page, with: .linearGradient(
+                Gradient(colors: [
+                    Color(red: 1, green: 0.98, blue: 0.92),
+                    Color(red: 0.96, green: 0.92, blue: 0.83)
+                ]),
+                startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height)
+            ))
+
+            var fibers = Path()
+            for index in 0..<1800 {
+                let x = CGFloat((index * 1103) % 2011) / 2011 * size.width
+                let y = CGFloat((index * 683) % 1999) / 1999 * size.height
+                fibers.addEllipse(in: CGRect(x: x, y: y, width: 1.1, height: 0.65))
+            }
+            context.fill(fibers, with: .color(ink.opacity(0.10)))
+
+            var margin = Path()
+            margin.move(to: CGPoint(x: 20, y: 0))
+            margin.addLine(to: CGPoint(x: 20, y: size.height))
+            context.stroke(margin, with: .color(Color(red: 0.70, green: 0.35, blue: 0.29).opacity(0.32)), lineWidth: 1)
+        }
+        .accessibilityHidden(true)
+    }
+}
 
 struct PanelView:View {
     @ObservedObject var m:Model
     @State var draft=""
     @State private var choosingClient = false
+    @State private var showControls = false
     @State var parent:String?
     @AppStorage("opacity") var opacity=0.94
     let window:NSPanel
     var body:some View {
-        VStack(alignment:.leading,spacing:10) {
-            HStack(spacing: 8) {
-                if let mark = NSImage(named: "TaskPanel") {
-                    Image(nsImage: mark).resizable().frame(width: 32, height: 32).accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 9) {
+            if showControls {
+                HStack(spacing: 8) {
+                    Button { hidePanel() } label: { Image(systemName: "minus.circle") }
+                        .help("Minimize to menu bar")
+                        .accessibilityLabel("Minimize to menu bar")
+                    Button { showControls = false; window.performClose(nil) } label: {
+                        Image(systemName: "xmark.circle")
+                    }
+                    .help("Close panel")
+                    .accessibilityLabel("Close panel")
+                    Text("TaskPanel").font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 0)
+                    Image(systemName: "circle.lefthalf.filled").accessibilityHidden(true)
+                    Slider(value: $opacity, in: 0.35...1)
+                        .frame(width: 66)
+                        .accessibilityLabel("Panel opacity")
+                        .help("Panel opacity")
+                        .onChange(of: opacity) { window.alphaValue = $0 }
+                    controlsButton
                 }
-                Text("TaskPanel").font(.headline)
-                Spacer()
-                Image(systemName: "circle.lefthalf.filled").foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                Slider(value: $opacity, in: 0.35...1)
-                    .frame(width: 76)
-                    .accessibilityLabel("Panel opacity")
-                    .help("Panel opacity")
-                    .onChange(of: opacity) { window.alphaValue = $0 }
+                .buttonStyle(.plain)
+                .font(.system(size: 14))
+                .foregroundStyle(brandAccent)
+                .padding(.bottom, 7)
+                .overlay(alignment: .bottom) { Rectangle().fill(ink.opacity(0.16)).frame(height: 1) }
+            } else {
+                HStack {
+                    Spacer()
+                    controlsButton
+                }
             }
-            Divider()
             if m.connected {
                 Picker("List",selection:Binding(get:{m.selected},set:{id in parent=nil; m.run{try await m.choose(id)}})){ForEach(m.lists){Text($0.title).tag($0.id)}}.disabled(m.busy)
                 ScrollView { VStack(alignment:.leading) { ForEach(m.ordered,id:\.0.id){row,level in
                     HStack { Button {m.run{try await m.toggle(row)}} label:{Image(systemName:row.done ? "checkmark.circle.fill":"circle")}.buttonStyle(.plain)
-                        Text(row.title).strikethrough(row.done).help(row.notes);Spacer()
+                        Text(row.title).font(.system(.body, design: .serif)).strikethrough(row.done).foregroundStyle(ink.opacity(row.done ? 0.68 : 1)).help(row.notes);Spacer()
                         if level==0 { Button {parent=row.id} label:{Image(systemName:"plus")}.help("Add subtask") }
-                    }.padding(.leading,CGFloat(level)*15)
+                    }
+                    .padding(.leading, CGFloat(level) * 15)
+                    .padding(.vertical, 6)
+                    .overlay(alignment: .bottom) { Rectangle().fill(ink.opacity(0.12)).frame(height: 1) }
                 } } }.disabled(m.busy)
                 if let parent { HStack {Text("Subtask of "+(m.tasks.first{$0.id==parent}?.title ?? "")).lineLimit(1);Spacer();Button("Cancel"){self.parent=nil}} }
                 HStack {TextField("New task",text:$draft);Button("Add"){let title=draft.trimmingCharacters(in:.whitespacesAndNewlines), p=parent;guard !title.isEmpty else{return};m.run{try await m.add(title,parent:p);draft="";parent=nil}} }.disabled(m.busy || m.selected.isEmpty)
                 Button("Refresh"){m.run{try await m.refresh()}}.disabled(m.busy)
             } else {
+                Text("Your tasks").font(.system(.title2, design: .serif).weight(.semibold))
                 Button("Sign in with Google") {
                     if m.hasClient { m.run { try await m.login() } }
                     else { choosingClient = true }
@@ -241,8 +288,24 @@ struct PanelView:View {
                 if !m.hasClient { Text("Choose your Google Desktop client JSON to connect this preview.").font(.caption) }
             }
             if !m.message.isEmpty {Text(m.message).font(.caption)}
-        }.padding().frame(minWidth:290,minHeight:180)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.top, 12)
+        .padding(.bottom, 16)
+        .padding(.leading, 31)
+        .padding(.trailing, 16)
+        .frame(minWidth: 300, minHeight: 205)
+        .foregroundStyle(ink)
+        .environment(\.colorScheme, .light)
         .tint(brandAccent)
+        .background {
+            NotebookPaper()
+                .contentShape(Rectangle())
+                .onTapGesture { showControls = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification, object: window)) { _ in
+            if !choosingClient { showControls = false }
+        }
         .fileImporter(isPresented: $choosingClient, allowedContentTypes: [.json]) { result in
             m.run {
                 try m.importClient(result.get())
@@ -250,9 +313,27 @@ struct PanelView:View {
             }
         }
     }
+
+    private var controlsButton: some View {
+        Button { showControls.toggle() } label: {
+            Image(systemName: showControls ? "chevron.up" : "ellipsis")
+                .font(.system(size: 14, weight: .semibold))
+                .frame(minWidth: 26, minHeight: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(brandAccent)
+        .accessibilityLabel(showControls ? "Hide panel controls" : "Show panel controls")
+        .help(showControls ? "Hide panel controls" : "Show panel controls")
+    }
+
+    private func hidePanel() {
+        showControls = false
+        window.orderOut(nil)
+    }
 }
 @MainActor final class Delegate:NSObject,NSApplicationDelegate {
-    let model=Model(), panel=NSPanel(contentRect:NSRect(x:0,y:0,width:350,height:390),styleMask:[.titled,.closable,.resizable,.nonactivatingPanel],backing:.buffered,defer:false)
+    let model=Model(), panel=NSPanel(contentRect:NSRect(x:0,y:0,width:350,height:390),styleMask:[.titled,.closable,.resizable,.nonactivatingPanel,.fullSizeContentView],backing:.buffered,defer:false)
     var item:NSStatusItem!
     func applicationDidFinishLaunching(_ notification:Notification){
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -268,6 +349,13 @@ struct PanelView:View {
         let menu=NSMenu();item.menu=menu
         for (name,selector) in [("Show / hide tasks",#selector(showHide)),("Toggle click-through",#selector(clickThrough)),("Disconnect Google",#selector(disconnect)),("Quit",#selector(quit))] {let entry=menu.addItem(withTitle:name,action:selector,keyEquivalent:"");entry.target=self}
         panel.title="TaskPanel";panel.isReleasedWhenClosed=false;panel.level = .floating;panel.hidesOnDeactivate=false;panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.titlebarSeparatorStyle = .none
+        panel.isMovableByWindowBackground = true
+        for control in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            panel.standardWindowButton(control)?.isHidden = true
+        }
         panel.contentView=NSHostingView(rootView:PanelView(m:model,window:panel));panel.center();panel.setFrameAutosaveName("TaskPanel");panel.alphaValue=UserDefaults.standard.object(forKey:"opacity") as? Double ?? 0.94;panel.orderFrontRegardless()
         if savedToken() != nil {model.connected=true;model.run{try await self.model.refresh()}}
         Timer.scheduledTimer(withTimeInterval:60,repeats:true){_ in Task{@MainActor in if self.model.connected {self.model.run{try await self.model.refresh()}}}}
