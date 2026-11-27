@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import CoreTransferable
 import CryptoKit
 import Network
 import Security
@@ -84,6 +85,28 @@ struct Row: Identifiable {
         position=o["position"] as? String ?? ""; notes=o["notes"] as? String ?? ""; done=o["status"] as? String=="completed"
     }
 }
+private struct TaskDrag: Codable, Transferable {
+    let listID: String
+    let taskID: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: UTType(exportedAs: "org.taskpanel.mac.task-row"))
+    }
+}
+
+enum TaskOrder {
+    static func moving(_ source: String, onto target: String, among siblings: [String]) -> [String]? {
+        guard source != target,
+              let from = siblings.firstIndex(of: source),
+              let to = siblings.firstIndex(of: target) else { return nil }
+        var result = siblings
+        result.remove(at: from)
+        // Dropping downward places the task after the target; upward places it before.
+        result.insert(source, at: to)
+        return result
+    }
+}
+
 @MainActor final class Model: ObservableObject {
     @Published var lists:[Row]=[]
     @Published var tasks:[Row]=[]
@@ -186,6 +209,30 @@ struct Row: Identifiable {
     func toggle(_ row:Row) async throws {
         _=try await request("lists/"+selected+"/tasks/"+row.id,"PATCH",["status":row.done ? "needsAction":"completed"]);try await choose(selected)
     }
+    fileprivate func canMove(_ drag: TaskDrag, onto target: Row) -> Bool {
+        guard connected, !busy, !selected.isEmpty, drag.listID == selected,
+              drag.taskID != target.id,
+              let source = tasks.first(where: { $0.id == drag.taskID }) else { return false }
+        return source.parent == target.parent
+    }
+
+    fileprivate func move(_ drag: TaskDrag, onto target: Row) {
+        guard canMove(drag, onto: target) else { return }
+        let siblings = tasks.filter { $0.parent == target.parent }.sorted { $0.position < $1.position }
+        guard let order = TaskOrder.moving(drag.taskID, onto: target.id, among: siblings.map(\.id)),
+              let index = order.firstIndex(of: drag.taskID) else { return }
+        var parameters = [String: String]()
+        if let parent = target.parent { parameters["parent"] = parent }
+        if index > 0 { parameters["previous"] = order[index - 1] }
+        let list = drag.listID
+        let path = "lists/" + list + "/tasks/" + drag.taskID + "/move"
+        let query = parameters.isEmpty ? "" : "?" + form(parameters)
+        run {
+            _ = try await self.request(path + query, "POST")
+            try await self.choose(list)
+        }
+    }
+
     var ordered:[(Row,Int)] {
         var result=[(Row,Int)](), seen=Set<String>()
         let sorted=tasks.sorted{$0.position<$1.position}
@@ -231,6 +278,7 @@ struct PanelView:View {
     @ObservedObject var m:Model
     @State var draft=""
     @State private var choosingClient = false
+    @State private var dropTarget: String?
     @State var parent:String?
     @AppStorage("opacity") var opacity=0.94
     @AppStorage("nightPaper") private var night = false
@@ -267,13 +315,7 @@ struct PanelView:View {
             if m.connected {
                 Picker("List",selection:Binding(get:{m.selected},set:{id in parent=nil; m.run{try await m.choose(id)}})){ForEach(m.lists){Text($0.title).tag($0.id)}}.disabled(m.busy)
                 ScrollView { VStack(alignment:.leading) { ForEach(m.ordered,id:\.0.id){row,level in
-                    HStack { Button {m.run{try await m.toggle(row)}} label:{Image(systemName:row.done ? "checkmark.circle.fill":"circle")}.buttonStyle(.plain)
-                        Text(row.title).font(.system(.body, design: .serif)).strikethrough(row.done).foregroundStyle(ink.opacity(row.done ? 0.68 : 1)).help(row.notes);Spacer()
-                        if level==0 { Button {parent=row.id} label:{Image(systemName:"plus")}.help("Add subtask") }
-                    }
-                    .padding(.leading, CGFloat(level) * 15)
-                    .padding(.vertical, 6)
-                    .overlay(alignment: .bottom) { Rectangle().fill(ink.opacity(0.12)).frame(height: 1) }
+                    taskRow(row, level: level)
                 } } }.disabled(m.busy)
                 if let parent { HStack {Text("Subtask of "+(m.tasks.first{$0.id==parent}?.title ?? "")).lineLimit(1);Spacer();Button("Cancel"){self.parent=nil}} }
                 HStack {TextField("New task",text:$draft);Button("Add"){let title=draft.trimmingCharacters(in:.whitespacesAndNewlines), p=parent;guard !title.isEmpty else{return};m.run{try await m.add(title,parent:p);draft="";parent=nil}} }.disabled(m.busy || m.selected.isEmpty)
@@ -316,6 +358,52 @@ struct PanelView:View {
                 try m.importClient(result.get())
                 try await m.login()
             }
+        }
+    }
+
+    private func taskRow(_ row: Row, level: Int) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(ink.opacity(0.55))
+                .frame(width: 19, height: 24)
+                .contentShape(Rectangle())
+                .draggable(TaskDrag(listID: m.selected, taskID: row.id))
+                .help("Drag to reorder within this group")
+                .accessibilityLabel("Reorder " + row.title)
+
+            Button { m.run { try await m.toggle(row) } } label: {
+                Image(systemName: row.done ? "checkmark.circle.fill" : "circle")
+            }
+            .buttonStyle(.plain)
+            Text(row.title)
+                .font(.system(.body, design: .serif))
+                .strikethrough(row.done)
+                .foregroundStyle(ink.opacity(row.done ? 0.68 : 1))
+                .help(row.notes)
+            Spacer()
+            if level == 0 {
+                Button { parent = row.id } label: { Image(systemName: "plus") }
+                    .help("Add subtask")
+            }
+        }
+        .padding(.leading, CGFloat(level) * 15)
+        .padding(.vertical, 6)
+        .background {
+            RoundedRectangle(cornerRadius: 6)
+                .fill(dropTarget == row.id ? brandAccent.opacity(0.14) : .clear)
+        }
+        .contentShape(Rectangle())
+        .dropDestination(for: TaskDrag.self) { items, _ in
+            guard items.count == 1, let drag = items.first, m.canMove(drag, onto: row) else { return false }
+            m.move(drag, onto: row)
+            return true
+        } isTargeted: { targeted in
+            if targeted { dropTarget = row.id }
+            else if dropTarget == row.id { dropTarget = nil }
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(ink.opacity(0.12)).frame(height: 1).allowsHitTesting(false)
         }
     }
 
