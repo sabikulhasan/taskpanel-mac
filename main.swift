@@ -192,6 +192,12 @@ struct Row: Identifiable {
         for r in sorted where r.parent==nil {visit(r,0)};for r in sorted where !seen.contains(r.id){visit(r,0)};return result
     }
 }
+private let brandAccent = Color(nsColor: NSColor(name: nil) { appearance in
+    appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        ? NSColor(srgbRed: 0.64, green: 0.97, blue: 0.83, alpha: 1)
+        : NSColor(srgbRed: 0.09, green: 0.38, blue: 0.30, alpha: 1)
+})
+
 struct PanelView:View {
     @ObservedObject var m:Model
     @State var draft=""
@@ -201,7 +207,21 @@ struct PanelView:View {
     let window:NSPanel
     var body:some View {
         VStack(alignment:.leading,spacing:10) {
-            HStack { Text("TaskPanel").font(.headline);Spacer();Slider(value:$opacity,in:0.35...1).frame(width:85).help("Panel opacity").onChange(of:opacity){window.alphaValue=$0} }
+            HStack(spacing: 8) {
+                if let mark = NSImage(named: "TaskPanel") {
+                    Image(nsImage: mark).resizable().frame(width: 32, height: 32).accessibilityHidden(true)
+                }
+                Text("TaskPanel").font(.headline)
+                Spacer()
+                Image(systemName: "circle.lefthalf.filled").foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                Slider(value: $opacity, in: 0.35...1)
+                    .frame(width: 76)
+                    .accessibilityLabel("Panel opacity")
+                    .help("Panel opacity")
+                    .onChange(of: opacity) { window.alphaValue = $0 }
+            }
+            Divider()
             if m.connected {
                 Picker("List",selection:Binding(get:{m.selected},set:{id in parent=nil; m.run{try await m.choose(id)}})){ForEach(m.lists){Text($0.title).tag($0.id)}}.disabled(m.busy)
                 ScrollView { VStack(alignment:.leading) { ForEach(m.ordered,id:\.0.id){row,level in
@@ -222,6 +242,7 @@ struct PanelView:View {
             }
             if !m.message.isEmpty {Text(m.message).font(.caption)}
         }.padding().frame(minWidth:290,minHeight:180)
+        .tint(brandAccent)
         .fileImporter(isPresented: $choosingClient, allowedContentTypes: [.json]) { result in
             m.run {
                 try m.importClient(result.get())
@@ -234,7 +255,16 @@ struct PanelView:View {
     let model=Model(), panel=NSPanel(contentRect:NSRect(x:0,y:0,width:350,height:390),styleMask:[.titled,.closable,.resizable,.nonactivatingPanel],backing:.buffered,defer:false)
     var item:NSStatusItem!
     func applicationDidFinishLaunching(_ notification:Notification){
-        item=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength);item.button?.title="☑"
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let mark = NSImage(named: "MenuBar") {
+            mark.size = NSSize(width: 19, height: 19)
+            mark.isTemplate = true
+            item.button?.image = mark
+        } else {
+            item.button?.title = "☑"
+        }
+        item.button?.toolTip = "TaskPanel"
+        item.button?.setAccessibilityLabel("TaskPanel")
         let menu=NSMenu();item.menu=menu
         for (name,selector) in [("Show / hide tasks",#selector(showHide)),("Toggle click-through",#selector(clickThrough)),("Disconnect Google",#selector(disconnect)),("Quit",#selector(quit))] {let entry=menu.addItem(withTitle:name,action:selector,keyEquivalent:"");entry.target=self}
         panel.title="TaskPanel";panel.isReleasedWhenClosed=false;panel.level = .floating;panel.hidesOnDeactivate=false;panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]

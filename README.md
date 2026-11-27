@@ -1,7 +1,12 @@
+<img src="Branding/TaskPanel.png" width="112" alt="TaskPanel logo">
+
 # TaskPanel
+
+**Keep your Google Tasks in view.**
+
 A native Swift menu-bar app for Google Tasks. Choose any Google task list in the panel. Tasks appear with their children indented. Use + beside a top-level task to add a child. The circle completes or reopens an item. Read task notes by hovering over the title.
 
-Drag the panel by its title bar. Use the slider for opacity. The ☑ menu provides show/hide, click-through, disconnect and quit. It stays available when the panel ignores clicks. Google is the source of truth. Refresh manually or wait for the one-minute poll. Changes require an internet connection.
+Drag the panel by its title bar. Use the slider for opacity. The TaskPanel menu-bar icon provides show/hide, click-through, disconnect and quit. It stays available when the panel ignores clicks. Google is the source of truth. Refresh manually or wait for the one-minute poll. Changes require an internet connection.
 
 ## Download the preview
 
