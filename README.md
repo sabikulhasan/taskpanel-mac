@@ -8,6 +8,10 @@ A native Swift menu-bar app for Google Tasks. Choose any Google task list in the
 
 Drag the panel by its background. The paper title bar always shows TaskPanel. Click the paper or its ellipsis to reveal Hide, the Day/Night appearance switch, and the labeled opacity slider. Click outside to tuck away these controls. Hide puts the notebook away until you reopen it from the menu bar. The TaskPanel menu-bar icon provides show/hide, click-through, disconnect and quit. It stays available when the panel ignores clicks. Google is the source of truth. Refresh manually or wait for the one-minute poll. Changes require an internet connection.
 
+## Windows preview
+
+TaskPanel is also available for Windows. The [Windows setup guide](windows/README.md) covers downloads, Google sign-in, and building from source. Find the Apple Silicon and Windows previews under [Releases](https://github.com/sabikulhasan/taskpanel-mac/releases).
+
 ## Download the preview
 
 Download the ZIP from [Releases](https://github.com/sabikulhasan/taskpanel-mac/releases). This preview targets Apple Silicon with macOS 14 or later and is ad hoc signed. Apple notarization is pending, so Gatekeeper may interrupt the first launch.

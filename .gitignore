@@ -1,3 +1,6 @@
 dist/
 *.json
 .DS_Store
+windows/bin/
+windows/obj/
+smoke-error.txt

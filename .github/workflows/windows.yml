@@ -1,0 +1,46 @@
+name: Windows preview
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows.yml'
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build and test Windows desktop app
+        shell: pwsh
+        run: |
+          dotnet publish windows/TaskPanel.Windows.csproj -c Release -r win-x64 --self-contained true -o out/x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $process = Start-Process -FilePath ./out/x64/TaskPanel.exe -ArgumentList '--smoke-test' -PassThru
+          if (-not $process.WaitForExit(30000)) {
+            Stop-Process -Id $process.Id -Force
+            throw "TaskPanel smoke test timed out"
+          }
+          if ($process.ExitCode -ne 0) {
+            if (Test-Path smoke-error.txt) { Get-Content smoke-error.txt }
+            exit $process.ExitCode
+          }
+      - name: Package x64 and ARM64 previews
+        shell: pwsh
+        run: |
+          dotnet publish windows/TaskPanel.Windows.csproj -c Release -r win-arm64 --self-contained true -o out/arm64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($architecture in @('x64', 'arm64')) {
+            Copy-Item windows/README.md "out/$architecture/README.md"
+            Copy-Item LICENSE "out/$architecture/LICENSE"
+            Compress-Archive -Path "out/$architecture/*" -DestinationPath "out/TaskPanel-Windows-$architecture.zip"
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TaskPanel-Windows
+          path: out/TaskPanel-Windows-*.zip
+          if-no-files-found: error
