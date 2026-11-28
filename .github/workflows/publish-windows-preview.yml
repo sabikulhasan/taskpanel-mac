@@ -1,0 +1,70 @@
+name: Publish Windows preview
+on:
+  workflow_dispatch:
+    inputs:
+      build_run:
+        description: Successful Windows build run ID
+        required: true
+      version:
+        description: Preview version (for example 0.1.0)
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN: ${{ inputs.build_run }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Confirm successful Windows build
+        run: |
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]] && [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          build=$(gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN")
+          jq -e '.conclusion=="success" and .head_branch=="main" and .path==".github/workflows/windows.yml"' <<< "$build" >/dev/null
+          echo "BUILD_SHA=$(jq -r .head_sha <<< "$build")" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: TaskPanel-Windows
+          run-id: ${{ inputs.build_run }}
+          github-token: ${{ github.token }}
+          path: packages
+      - name: Verify contents and publish
+        run: |
+          cd packages
+          python3 - <<'PY' > SHA256SUMS.txt
+          import hashlib
+          from pathlib import Path
+          import struct
+          import zipfile
+
+          for arch, machine in {"x64": 0x8664, "arm64": 0xAA64}.items():
+              path = Path(f"TaskPanel-Windows-{arch}.zip")
+              with zipfile.ZipFile(path) as bundle:
+                  assert bundle.testzip() is None
+                  names = set(bundle.namelist())
+                  assert {"TaskPanel.exe", "TaskPanel.dll", "coreclr.dll", "README.md", "LICENSE"} <= names
+                  assert not any("google-client" in name or "refresh-token" in name or "credentials.json" in name for name in names)
+                  exe = bundle.read("TaskPanel.exe")
+                  offset = struct.unpack_from("<I", exe, 60)[0]
+                  assert exe[:2] == b"MZ" and exe[offset:offset+4] == b"PE\x00\x00"
+                  assert struct.unpack_from("<H", exe, offset+4)[0] == machine
+              with path.open("rb") as stream:
+                  print(hashlib.file_digest(stream, "sha256").hexdigest(), " ", path.name)
+          PY
+          cat > release.md <<'NOTES'
+          Open-source Windows preview of TaskPanel. The floating notebook includes Google Tasks lists, tasks and subtasks, completion, dotted drag handles, Day/Night themes, adjustable opacity, and tray click-through.
+
+          Choose x64 for most Windows PCs or ARM64 for Windows on Arm. Extract the ZIP, keep its files together, and open TaskPanel.exe. Both packages include the .NET runtime.
+
+          On first launch, import your Google OAuth Desktop client JSON and approve access in your browser. The preview is unsigned. The ZIP includes the Windows setup guide.
+
+          The x64 build launched on a Windows runner and passed automated task-row, reorder, theme, and click-through checks. ARM64 was built and packaged. Live Google sign-in on Windows still needs an end-to-end check.
+          NOTES
+          gh release create "windows-v$VERSION" TaskPanel-Windows-x64.zip TaskPanel-Windows-arm64.zip SHA256SUMS.txt \
+            --target "$BUILD_SHA" --title "TaskPanel for Windows $VERSION Preview" --prerelease --notes-file release.md
