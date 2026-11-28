@@ -7,7 +7,7 @@ TaskPanel is a floating notebook for your Google Tasks lists. It keeps tasks in 
 3. Click **Sign in with Google**, import that JSON, and approve access in your browser using the account you use on Android.
 4. Pick a list. Drag a task by the dotted grip and drop it on another row in the same group. The app saves the order to Google Tasks. Windows refreshes the current list about once a minute and on demand.
 
-Drag the title bar to position the notebook. Use **…** to reveal Day / Night, opacity, and Hide. Double-click the notification-area icon to bring a hidden panel back. Right-click it to disconnect or quit.
+Drag the title bar to position the notebook. Use **…** to reveal Day / Night, opacity, and Hide. Double-click the notification-area icon to bring a hidden panel back. Right-click it for click-through, disconnect, or quit. When click-through is on, use the tray menu to give the panel mouse input again.
 
 This open-source preview uses your own Desktop OAuth client. If your OAuth audience is External and still in Testing, add your Google account as a test user. Google may require fresh consent after seven days in Testing. This preview is unsigned, so Windows may prompt before first launch.
 

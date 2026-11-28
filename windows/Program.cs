@@ -4,10 +4,12 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -67,6 +69,15 @@ internal static class Program
 
 internal sealed class Notebook : Window, IDisposable
 {
+    private const int ExtendedStyle = -20;
+    private const int TransparentToInput = 0x20;
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowStyle(IntPtr handle, int index);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
+    private static extern int SetWindowStyle(IntPtr handle, int index, int style);
+
     private const string DragFormat = "TaskPanel.TaskRow";
     private readonly GoogleTasks google = new();
     private readonly Preferences prefs;
@@ -106,6 +117,7 @@ internal sealed class Notebook : Window, IDisposable
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         Topmost = true;
         WindowStyle = WindowStyle.None;
+        AllowsTransparency = true;
         ResizeMode = ResizeMode.CanResizeWithGrip;
         Opacity = Math.Clamp(prefs.Opacity, .35, 1);
         Icon = BitmapFrame.Create(new Uri("pack://application:,,,/TaskPanel.ico"));
@@ -180,6 +192,14 @@ internal sealed class Notebook : Window, IDisposable
             tray.Text = "TaskPanel";
             tray.ContextMenuStrip = new WinForms.ContextMenuStrip();
             tray.ContextMenuStrip.Items.Add("Show / hide TaskPanel", null, (_, _) => Dispatcher.Invoke(ShowHide));
+            var clickThrough = new WinForms.ToolStripMenuItem("Click-through");
+            clickThrough.Click += (_, _) => Dispatcher.Invoke(() =>
+            {
+                bool next = !clickThrough.Checked;
+                SetClickThrough(next);
+                clickThrough.Checked = next;
+            });
+            tray.ContextMenuStrip.Items.Add(clickThrough);
             tray.ContextMenuStrip.Items.Add("Disconnect Google", null, (_, _) => Dispatcher.Invoke(() => {
                 if (!busy) _ = Work(() => { google.Disconnect(); tasks.Clear(); lists.Clear(); listId = null; RenderRows(); return Task.CompletedTask; });
             }));
@@ -203,6 +223,14 @@ internal sealed class Notebook : Window, IDisposable
         e.Handled = true;
         DragMove();
     }
+    private void SetClickThrough(bool enabled)
+    {
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == IntPtr.Zero) return;
+        int style = GetWindowStyle(handle, ExtendedStyle);
+        _ = SetWindowStyle(handle, ExtendedStyle, enabled ? style | TransparentToInput : style & ~TransparentToInput);
+    }
+
     private void ShowHide()
     {
         if (IsVisible) Hide();
@@ -422,6 +450,13 @@ internal sealed class Notebook : Window, IDisposable
         ApplyTheme();
         page.Measure(new Size(325, 300));
         if (rows.Children.Count != 4) throw new InvalidOperationException("Night mode lost task rows.");
+        var handle = new WindowInteropHelper(this).Handle;
+        SetClickThrough(true);
+        if ((GetWindowStyle(handle, ExtendedStyle) & TransparentToInput) == 0)
+            throw new InvalidOperationException("Click-through did not enable.");
+        SetClickThrough(false);
+        if ((GetWindowStyle(handle, ExtendedStyle) & TransparentToInput) != 0)
+            throw new InvalidOperationException("Click-through did not restore input.");
         quitting = true;
     }
 
